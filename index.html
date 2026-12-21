@@ -140,15 +140,15 @@
 'use strict';
 
 // ==== ENGINE START (pure logic, no DOM / BLE) ====
-const SEND_HZ = 15;            // max BLE writes per second
-const HEARTBEAT_MS = 3000;     // resend the same frame this often (recovers from a dropped packet)
-const FADE_MS   = [8000, 600]; // ms per color step: [slowest, fastest]
+const SEND_HZ = 15;
+const HEARTBEAT_MS = 3000;
+const FADE_MS   = [8000, 600];
 const SWITCH_MS = [4000, 200];
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const lerp = (a, b, t) => a + (b - a) * t;
 
-function hsvToRgb(h, s, v) { // h 0-360, s/v 0-1 -> [r,g,b] 0-255 (floats)
+function hsvToRgb(h, s, v) {
   const c = v * s;
   const hp = (((h % 360) + 360) % 360) / 60;
   const x = c * (1 - Math.abs((hp % 2) - 1));
@@ -171,42 +171,32 @@ function hexToRgb(hex) {
 function rgbToHex(rgb) {
   return '#' + rgb.map(v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')).join('');
 }
-
-// Slider 0-100 -> linear-ish brightness multiplier with a gentle curve so the low end is usable.
 function brightnessScale(pct) { return Math.pow(clamp(pct, 0, 100) / 100, 1.8); }
-
-// Speed 0-100 -> milliseconds per color step (exponential, so the slider feels even).
 function stepMs(mode, speed) {
   const [slow, fast] = mode === 'fade' ? FADE_MS : SWITCH_MS;
   return slow * Math.pow(fast / slow, clamp(speed, 0, 100) / 100);
 }
-// phase is measured in "steps"; integrating dt/stepMs means moving the speed slider never jumps the animation.
 function advancePhase(phase, dtMs, mode, speed) {
   if (mode === 'solid') return 0;
   return (phase + dtMs / stepMs(mode, speed)) % 1e6;
 }
-
-// s = { mode, color:[r,g,b], palette:[[r,g,b],...] } -> [r,g,b] before brightness
 function colorAt(s, phase) {
   if (s.mode === 'solid') return s.color;
   const pal = s.palette.length ? s.palette : [s.color];
   if (s.mode === 'switch') {
-    return pal[Math.floor(phase) % pal.length];              // hard jump, never blends
+    return pal[Math.floor(phase) % pal.length];
   }
-  // fade
-  if (pal.length === 1) {                                    // breathing: one breath = 2 steps, never fully dark
+  if (pal.length === 1) {
     const k = 0.5 + 0.5 * Math.cos(phase * Math.PI);
     const m = 0.1 + 0.9 * k;
     return pal[0].map(v => v * m);
   }
   const i = Math.floor(phase) % pal.length;
   const f = phase - Math.floor(phase);
-  const e = f * f * (3 - 2 * f);                             // smoothstep crossfade, straight RGB blend (no white)
+  const e = f * f * (3 - 2 * f);
   const a = pal[i], b = pal[(i + 1) % pal.length];
   return a.map((v, j) => lerp(v, b[j], e));
 }
-
-// Template like "7E 00 05 03 RR GG BB 10 EF" -> array of numbers and 'R'/'G'/'B'
 function parseTemplate(str) {
   const toks = str.trim().split(/[\s,]+/).filter(Boolean);
   if (!toks.length) throw new Error('Template is empty');
@@ -317,9 +307,13 @@ async function takeWake() {
   } catch (e) {}
 }
 function dropWake() { try { if (wake) wake.release(); } catch (e) {} wake = null; }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && ch) takeWake(); });
+document.addEventListener('visibilitychange', () => {
+  lastT = performance.now();
+  if (!document.hidden && ch) takeWake();
+});
 
 async function openGatt(dev) {
+  if (!dev || !dev.gatt) throw new Error('GATT unavailable');
   const server = await dev.gatt.connect();
   const svc = await server.getPrimaryService(SERVICE);
   ch = await svc.getCharacteristic(CHAR);
@@ -332,9 +326,11 @@ async function openGatt(dev) {
 
 async function connect() {
   userDisc = false;
+  reconnecting = false;
   setStatus('busy', 'Choose device\u2026');
   try {
     device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [SERVICE] });
+    device.removeEventListener('gattserverdisconnected', onDisconnected);
     device.addEventListener('gattserverdisconnected', onDisconnected);
     setStatus('busy', 'Connecting\u2026');
     await openGatt(device);
@@ -351,34 +347,39 @@ async function onDisconnected() {
   logLine('··', 'disconnected', true);
   if (userDisc || reconnecting) { setStatus('off', 'Disconnected'); return; }
   reconnecting = true;
-  for (let i = 1; i <= 3; i++) {
-    setStatus('busy', 'Reconnecting ' + i + '/3\u2026');
-    await new Promise(r => setTimeout(r, 1000 * i));
+  for (let i = 1; i <= 2; i++) {
+    setStatus('busy', 'Reconnecting ' + i + '/2\u2026');
+    await new Promise(r => setTimeout(r, 1200 * i));
     if (userDisc) break;
     try { await openGatt(device); reconnecting = false; return; }
     catch (e) { logLine('!!', 'reconnect ' + i + ': ' + e, true); }
   }
   reconnecting = false;
   setStatus('off', 'Disconnected');
-  if (!userDisc) showMsg('Connection lost. Is LotusLanternX open, or the lights off?');
+  if (!userDisc) showMsg('Connection lost. Force-close LotusLanternX or power-cycle the lights.');
 }
 
 function disconnect() {
   userDisc = true;
-  try { if (device && device.gatt.connected) device.gatt.disconnect(); else setStatus('off', 'Disconnected'); }
-  catch (e) { setStatus('off', 'Disconnected'); }
+  reconnecting = false;
+  ch = null;
+  busy = false;
+  dropWake();
+  try { if (device && device.gatt && device.gatt.connected) device.gatt.disconnect(); }
+  catch (e) {}
+  setStatus('off', 'Disconnected');
 }
 
 function send(rgb, now) {
-  if (!ch || busy) return;                                   // one write in flight at a time; newest frame goes next tick
+  if (!ch || busy) return;
   const key = rgb.join(',');
-  if (key === lastKey && now - lastAt < HEARTBEAT_MS) return; // skip redundant frames
+  if (key === lastKey && now - lastAt < HEARTBEAT_MS) return;
   const frame = buildFrame(tpl, rgb);
   busy = true;
   let p;
   try {
-    p = ch.properties.writeWithoutResponse && ch.writeValueWithoutResponse
-      ? ch.writeValueWithoutResponse(frame) : ch.writeValue(frame);
+    const canNoResp = ch.properties && ch.properties.writeWithoutResponse && typeof ch.writeValueWithoutResponse === 'function';
+    p = canNoResp ? ch.writeValueWithoutResponse(frame) : ch.writeValue(frame);
   } catch (e) { busy = false; logLine('!!', 'write: ' + e, true); return; }
   logLine('TX', toHex(frame));
   Promise.resolve(p)
@@ -393,8 +394,9 @@ function tick() {
   const now = performance.now();
   const dt = Math.min(now - lastT, 500);
   lastT = now;
+  if (document.hidden) return;
   phase = advancePhase(phase, dt, S.mode, S.speed);
-  smoothB += (S.brightness - smoothB) * (1 - Math.exp(-dt / 120));  // ~120 ms ease so brightness never jumps
+  smoothB += (S.brightness - smoothB) * (1 - Math.exp(-dt / 120));
   if (Math.abs(S.brightness - smoothB) < 0.05) smoothB = S.brightness;
   const base = colorAt({ mode: S.mode, color: curRgb(), palette: palRgb }, phase);
   const k = brightnessScale(smoothB);
@@ -414,7 +416,12 @@ function renderPalette() {
     b.style.background = hex;
     b.textContent = '\u00d7';
     b.setAttribute('aria-label', 'Remove color ' + (i + 1));
-    b.onclick = () => { S.palette.splice(i, 1); refreshPal(); save(); renderPalette(); };
+    b.onclick = () => {
+      S.palette.splice(i, 1);
+      phase = 0;
+      lastKey = '';
+      refreshPal(); save(); renderPalette();
+    };
     box.appendChild(b);
   });
   $('palCount').textContent = S.palette.length + '/' + MAX_PALETTE;
@@ -446,26 +453,28 @@ PRESETS.forEach(([name, h, s]) => {
   const b = document.createElement('button');
   b.style.background = rgbToHex(hsvToRgb(h, s / 100, 1));
   b.setAttribute('aria-label', name);
-  b.onclick = () => { S.h = h; S.s = s; save(); renderColor(); };
+  b.onclick = () => { S.h = h; S.s = s; lastKey = ''; save(); renderColor(); };
   $('presets').appendChild(b);
 });
 
 $('modes').addEventListener('click', e => {
-  const m = e.target.closest('button') && e.target.closest('button').dataset.mode;
+  const btn = e.target.closest('button');
+  const m = btn && btn.dataset.mode;
   if (!m) return;
-  S.mode = m; phase = 0; save(); renderMode();
+  S.mode = m; phase = 0; lastKey = ''; save(); renderMode();
 });
-$('hue').addEventListener('input', e => { S.h = +e.target.value; save(); renderColor(); });
-$('sat').addEventListener('input', e => { S.s = +e.target.value; save(); renderColor(); });
+$('hue').addEventListener('input', e => { S.h = +e.target.value; lastKey = ''; save(); renderColor(); });
+$('sat').addEventListener('input', e => { S.s = +e.target.value; lastKey = ''; save(); renderColor(); });
 $('bri').addEventListener('input', e => { S.brightness = +e.target.value; save(); renderLevels(); });
 $('spd').addEventListener('input', e => { S.speed = +e.target.value; save(); renderLevels(); });
 $('addColor').addEventListener('click', () => {
   if (S.palette.length >= MAX_PALETTE) return;
   S.palette.push(rgbToHex(curRgb()));
+  lastKey = '';
   refreshPal(); save(); renderPalette();
 });
 $('connectBtn').addEventListener('click', () => {
-  if (ch || (device && device.gatt && device.gatt.connected)) disconnect(); else connect();
+  if (ch || reconnecting || (device && device.gatt && device.gatt.connected)) disconnect(); else connect();
 });
 
 $('logToggle').addEventListener('change', e => {
