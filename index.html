@@ -1,0 +1,515 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0d12">
+<title>Car Light</title>
+<style>
+  :root{
+    --bg:#0b0d12; --card:#151923; --line:#2a3142; --text:#eef1f7; --dim:#8d96ab;
+    --accent:#7c5cff; --ok:#2ecc71; --bad:#ff5c6c; --warn:#ffb020;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;background:var(--bg);color:var(--text);
+    font:17px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;touch-action:manipulation}
+  main{max-width:520px;margin:0 auto;padding:16px 16px calc(32px + env(safe-area-inset-bottom))}
+  header{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+  h1{font-size:22px;margin:0}
+  h2{font-size:14px;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);margin:0 0 10px;
+     display:flex;justify-content:space-between}
+  section{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin:12px 0}
+  .note{color:var(--dim);font-size:14px;margin:10px 0 0}
+  .pill{display:flex;align-items:center;gap:8px;font-size:14px;padding:6px 12px;border-radius:999px;
+        background:var(--card);border:1px solid var(--line)}
+  .dot{width:10px;height:10px;border-radius:50%;background:var(--bad)}
+  .pill.on .dot{background:var(--ok)} .pill.busy .dot{background:var(--warn)}
+  .banner{background:#3a1f26;border:1px solid var(--bad);border-radius:14px;padding:12px 14px;font-size:15px}
+  .msg{margin:10px 0 0;font-size:15px;color:var(--warn)}
+  button{font:inherit;color:var(--text);border:1px solid var(--line);background:#1d2331;border-radius:14px;
+         min-height:56px;padding:0 16px;cursor:pointer}
+  button:active{transform:scale(.98)}
+  button:disabled{opacity:.45}
+  .big{width:100%;font-size:19px;font-weight:600}
+  .primary{background:var(--accent);border-color:var(--accent)}
+  .primary.danger{background:#3a1f26;border-color:var(--bad)}
+  .seg{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+  .seg button{min-height:60px;font-size:18px;font-weight:600}
+  .seg button.active{background:var(--accent);border-color:var(--accent)}
+  .preview{height:64px;border-radius:14px;border:1px solid var(--line);background:#000;
+           display:flex;align-items:flex-end;justify-content:flex-end;padding:6px 10px;
+           color:#fff;font-size:12px;text-shadow:0 0 4px #000}
+  .presets{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-top:14px}
+  .presets button{aspect-ratio:1;min-height:0;padding:0;border-radius:50%;border:3px solid #ffffff30}
+  .palette{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px;min-height:56px}
+  .chip{width:56px;height:56px;min-height:0;padding:0;border-radius:50%;border:3px solid #ffffff40;
+        position:relative;font-size:18px;font-weight:700;text-shadow:0 0 4px #000}
+  label.sub{display:block;font-size:14px;color:var(--dim);margin:8px 0 0}
+  input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:48px;background:transparent;margin:0}
+  input[type=range]::-webkit-slider-runnable-track{height:14px;border-radius:7px;background:var(--trk,var(--line))}
+  input[type=range]::-moz-range-track{height:14px;border-radius:7px;background:var(--trk,var(--line))}
+  input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:40px;height:40px;border-radius:50%;
+        background:#fff;border:0;margin-top:-13px;box-shadow:0 2px 8px #0008}
+  input[type=range]::-moz-range-thumb{width:40px;height:40px;border-radius:50%;background:#fff;border:0}
+  #hue{--trk:linear-gradient(to right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)}
+  #bri{--trk:linear-gradient(to right,#222,#fff)}
+  #spd{--trk:linear-gradient(to right,#334,var(--accent))}
+  #speedWrap.off{opacity:.35;pointer-events:none}
+  .toggle{display:flex;align-items:center;gap:12px;font-size:17px;min-height:48px}
+  .toggle input{width:26px;height:26px}
+  pre{background:#080a0f;border:1px solid var(--line);border-radius:12px;padding:10px;margin:10px 0;
+      height:200px;overflow:auto;font:11px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:normal;overflow-wrap:normal}
+  .row{display:flex;gap:8px}.row button{flex:1;min-height:48px}
+  input[type=text]{width:100%;min-height:48px;border-radius:12px;border:1px solid var(--line);
+      background:#080a0f;color:var(--text);padding:0 12px;font:15px ui-monospace,Menlo,Consolas,monospace}
+  input[type=text].bad{border-color:var(--bad)}
+  [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Car Light</h1>
+    <div id="pill" class="pill"><span class="dot"></span><span id="pillText">Disconnected</span></div>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <section>
+    <button id="connectBtn" class="big primary">Connect</button>
+    <p class="note">Force-close LotusLanternX first. The light kit only accepts one connection at a time.</p>
+    <p id="msg" class="msg" hidden></p>
+  </section>
+
+  <section>
+    <div id="preview" class="preview">live preview</div>
+  </section>
+
+  <section>
+    <h2>Mode</h2>
+    <div class="seg" id="modes">
+      <button data-mode="solid">Solid</button>
+      <button data-mode="fade">Fade</button>
+      <button data-mode="switch">Switch</button>
+    </div>
+    <p id="modeHint" class="note"></p>
+  </section>
+
+  <section>
+    <h2>Color</h2>
+    <label class="sub" for="hue">Hue</label>
+    <input id="hue" type="range" min="0" max="360" step="1">
+    <label class="sub" for="sat">Saturation</label>
+    <input id="sat" type="range" min="0" max="100" step="1">
+    <div id="presets" class="presets"></div>
+  </section>
+
+  <section id="paletteSec" hidden>
+    <h2>Colors in loop <span id="palCount"></span></h2>
+    <div id="palette" class="palette"></div>
+    <button id="addColor" class="big">+ Add current color</button>
+    <p id="palHint" class="note"></p>
+  </section>
+
+  <section>
+    <h2>Brightness <span id="bVal"></span></h2>
+    <input id="bri" type="range" min="0" max="100" step="1" aria-label="Brightness">
+    <div id="speedWrap">
+      <h2 style="margin-top:14px">Speed <span id="sVal"></span></h2>
+      <input id="spd" type="range" min="0" max="100" step="1" aria-label="Speed">
+    </div>
+  </section>
+
+  <section>
+    <label class="toggle"><input type="checkbox" id="logToggle"> Raw hex log</label>
+    <div id="logPanel" hidden>
+      <pre id="logOut"></pre>
+      <div class="row">
+        <button id="logClear">Clear</button>
+        <button id="logCopy">Copy</button>
+      </div>
+      <label class="sub" for="tpl">Frame template (RR GG BB = color bytes)</label>
+      <input id="tpl" type="text" autocapitalize="characters" autocomplete="off" spellcheck="false">
+      <p class="note">Some kits want <code>7E 07 05 03 RR GG BB 10 EF</code>. Use <code>0x</code> for a literal byte that looks like a placeholder, e.g. <code>0xBB</code>.</p>
+    </div>
+  </section>
+</main>
+
+<script>
+(() => {
+'use strict';
+
+// ==== ENGINE START (pure logic, no DOM / BLE) ====
+const SEND_HZ = 15;            // max BLE writes per second
+const HEARTBEAT_MS = 3000;     // resend the same frame this often (recovers from a dropped packet)
+const FADE_MS   = [8000, 600]; // ms per color step: [slowest, fastest]
+const SWITCH_MS = [4000, 200];
+
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+
+function hsvToRgb(h, s, v) { // h 0-360, s/v 0-1 -> [r,g,b] 0-255 (floats)
+  const c = v * s;
+  const hp = (((h % 360) + 360) % 360) / 60;
+  const x = c * (1 - Math.abs((hp % 2) - 1));
+  let r = 0, g = 0, b = 0;
+  if (hp < 1)      { r = c; g = x; }
+  else if (hp < 2) { r = x; g = c; }
+  else if (hp < 3) { g = c; b = x; }
+  else if (hp < 4) { g = x; b = c; }
+  else if (hp < 5) { r = x; b = c; }
+  else             { r = c; b = x; }
+  const m = v - c;
+  return [(r + m) * 255, (g + m) * 255, (b + m) * 255];
+}
+function hexToRgb(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex);
+  if (!m) return [255, 0, 0];
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function rgbToHex(rgb) {
+  return '#' + rgb.map(v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')).join('');
+}
+
+// Slider 0-100 -> linear-ish brightness multiplier with a gentle curve so the low end is usable.
+function brightnessScale(pct) { return Math.pow(clamp(pct, 0, 100) / 100, 1.8); }
+
+// Speed 0-100 -> milliseconds per color step (exponential, so the slider feels even).
+function stepMs(mode, speed) {
+  const [slow, fast] = mode === 'fade' ? FADE_MS : SWITCH_MS;
+  return slow * Math.pow(fast / slow, clamp(speed, 0, 100) / 100);
+}
+// phase is measured in "steps"; integrating dt/stepMs means moving the speed slider never jumps the animation.
+function advancePhase(phase, dtMs, mode, speed) {
+  if (mode === 'solid') return 0;
+  return (phase + dtMs / stepMs(mode, speed)) % 1e6;
+}
+
+// s = { mode, color:[r,g,b], palette:[[r,g,b],...] } -> [r,g,b] before brightness
+function colorAt(s, phase) {
+  if (s.mode === 'solid') return s.color;
+  const pal = s.palette.length ? s.palette : [s.color];
+  if (s.mode === 'switch') {
+    return pal[Math.floor(phase) % pal.length];              // hard jump, never blends
+  }
+  // fade
+  if (pal.length === 1) {                                    // breathing: one breath = 2 steps, never fully dark
+    const k = 0.5 + 0.5 * Math.cos(phase * Math.PI);
+    const m = 0.1 + 0.9 * k;
+    return pal[0].map(v => v * m);
+  }
+  const i = Math.floor(phase) % pal.length;
+  const f = phase - Math.floor(phase);
+  const e = f * f * (3 - 2 * f);                             // smoothstep crossfade, straight RGB blend (no white)
+  const a = pal[i], b = pal[(i + 1) % pal.length];
+  return a.map((v, j) => lerp(v, b[j], e));
+}
+
+// Template like "7E 00 05 03 RR GG BB 10 EF" -> array of numbers and 'R'/'G'/'B'
+function parseTemplate(str) {
+  const toks = str.trim().split(/[\s,]+/).filter(Boolean);
+  if (!toks.length) throw new Error('Template is empty');
+  return toks.map(t => {
+    const u = t.toUpperCase();
+    if (u === 'RR' || u === '{R}') return 'R';
+    if (u === 'GG' || u === '{G}') return 'G';
+    if (u === 'BB' || u === '{B}') return 'B';
+    const h = u.replace(/^0X/, '');
+    if (!/^[0-9A-F]{1,2}$/.test(h)) throw new Error('Bad token: ' + t);
+    return parseInt(h, 16);
+  });
+}
+function buildFrame(tpl, rgb) {
+  return Uint8Array.from(tpl.map(t => t === 'R' ? rgb[0] : t === 'G' ? rgb[1] : t === 'B' ? rgb[2] : t));
+}
+const toHex = u8 => Array.from(u8, b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ');
+// ==== ENGINE END ====
+
+if (typeof document === 'undefined') { return; }
+
+// ---------- state ----------
+const DEFAULTS = {
+  mode: 'solid', h: 0, s: 100, brightness: 100, speed: 50,
+  palette: ['#ff0000', '#00ff00', '#0000ff'],
+  template: '7E 00 05 03 RR GG BB 10 EF'
+};
+const PRESETS = [
+  ['Red', 0, 100], ['Orange', 24, 100], ['Yellow', 52, 100], ['Green', 130, 100], ['Cyan', 185, 100],
+  ['Blue', 225, 100], ['Purple', 270, 100], ['Pink', 330, 100], ['White', 0, 0], ['Warm white', 28, 58]
+];
+const MODE_HINT = {
+  solid: 'One static color.',
+  fade: 'Smooth crossfade through your colors. With one color it breathes.',
+  switch: 'Hard jumps between your colors. No fading.'
+};
+const SERVICE = 0xFFF0, CHAR = 0xFFF3, MAX_PALETTE = 8;
+
+let S = { ...DEFAULTS };
+try {
+  const saved = JSON.parse(localStorage.getItem('carlight') || '{}');
+  S = { ...DEFAULTS, ...saved };
+  if (!Array.isArray(S.palette)) S.palette = DEFAULTS.palette.slice();
+  if (!['solid', 'fade', 'switch'].includes(S.mode)) S.mode = 'solid';
+} catch (e) {}
+const save = () => { try { localStorage.setItem('carlight', JSON.stringify(S)); } catch (e) {} };
+
+let tpl;
+try { tpl = parseTemplate(S.template); } catch (e) { S.template = DEFAULTS.template; tpl = parseTemplate(S.template); }
+
+const $ = id => document.getElementById(id);
+const curRgb = () => hsvToRgb(S.h, S.s / 100, 1);
+let palRgb = [];
+const refreshPal = () => { palRgb = S.palette.map(hexToRgb); };
+refreshPal();
+
+// ---------- log ----------
+let logOn = false, logBuf = [], logQueued = false;
+function logLine(kind, text, always) {
+  if (!always && !logOn) return;
+  const t = new Date();
+  const ts = t.toTimeString().slice(0, 8) + '.' + String(t.getMilliseconds()).padStart(3, '0');
+  logBuf.push(ts + ' ' + kind + ' ' + text);
+  if (logBuf.length > 400) logBuf.shift();
+  if (logOn && !logQueued) {
+    logQueued = true;
+    requestAnimationFrame(() => {
+      logQueued = false;
+      const out = $('logOut');
+      out.textContent = logBuf.slice(-120).join('\n');
+      out.scrollTop = out.scrollHeight;
+    });
+  }
+}
+
+// ---------- BLE ----------
+let device = null, ch = null, busy = false, lastKey = '', lastAt = 0;
+let userDisc = false, reconnecting = false, wake = null;
+
+function setStatus(kind, text) {
+  $('pill').className = 'pill ' + (kind === 'on' ? 'on' : kind === 'busy' ? 'busy' : '');
+  $('pillText').textContent = text;
+  const b = $('connectBtn');
+  b.disabled = kind === 'busy' || !('bluetooth' in navigator);
+  b.textContent = kind === 'on' ? 'Disconnect' : kind === 'busy' ? 'Connecting\u2026' : 'Connect';
+  b.classList.toggle('danger', kind === 'on');
+}
+function showMsg(text) {
+  const m = $('msg');
+  m.hidden = !text;
+  m.textContent = text || '';
+}
+function explain(e) {
+  const s = String(e && (e.name + ' ' + e.message));
+  if (/NotFoundError/.test(s) && /cancel/i.test(s)) return 'No device chosen.';
+  if (/No Services matching|No Characteristics matching|FFF0|fff0|fff3/i.test(s))
+    return 'Connected, but service FFF0 / characteristic FFF3 was not found. This kit may use a different protocol.';
+  if (/SecurityError/.test(s)) return 'Web Bluetooth needs HTTPS.';
+  return 'Could not connect. Force-close LotusLanternX, make sure the lights have power, then try again.';
+}
+
+async function takeWake() {
+  try {
+    if ('wakeLock' in navigator && !wake) {
+      wake = await navigator.wakeLock.request('screen');
+      wake.addEventListener('release', () => { wake = null; });
+    }
+  } catch (e) {}
+}
+function dropWake() { try { if (wake) wake.release(); } catch (e) {} wake = null; }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && ch) takeWake(); });
+
+async function openGatt(dev) {
+  const server = await dev.gatt.connect();
+  const svc = await server.getPrimaryService(SERVICE);
+  ch = await svc.getCharacteristic(CHAR);
+  busy = false; lastKey = ''; lastAt = 0;
+  showMsg('');
+  setStatus('on', 'Connected' + (dev.name ? ': ' + dev.name : ''));
+  logLine('··', 'connected ' + (dev.name || dev.id), true);
+  takeWake();
+}
+
+async function connect() {
+  userDisc = false;
+  setStatus('busy', 'Choose device\u2026');
+  try {
+    device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [SERVICE] });
+    device.addEventListener('gattserverdisconnected', onDisconnected);
+    setStatus('busy', 'Connecting\u2026');
+    await openGatt(device);
+  } catch (e) {
+    logLine('!!', String(e), true);
+    ch = null;
+    setStatus('off', 'Disconnected');
+    showMsg(explain(e));
+  }
+}
+
+async function onDisconnected() {
+  ch = null; busy = false; dropWake();
+  logLine('··', 'disconnected', true);
+  if (userDisc || reconnecting) { setStatus('off', 'Disconnected'); return; }
+  reconnecting = true;
+  for (let i = 1; i <= 3; i++) {
+    setStatus('busy', 'Reconnecting ' + i + '/3\u2026');
+    await new Promise(r => setTimeout(r, 1000 * i));
+    if (userDisc) break;
+    try { await openGatt(device); reconnecting = false; return; }
+    catch (e) { logLine('!!', 'reconnect ' + i + ': ' + e, true); }
+  }
+  reconnecting = false;
+  setStatus('off', 'Disconnected');
+  if (!userDisc) showMsg('Connection lost. Is LotusLanternX open, or the lights off?');
+}
+
+function disconnect() {
+  userDisc = true;
+  try { if (device && device.gatt.connected) device.gatt.disconnect(); else setStatus('off', 'Disconnected'); }
+  catch (e) { setStatus('off', 'Disconnected'); }
+}
+
+function send(rgb, now) {
+  if (!ch || busy) return;                                   // one write in flight at a time; newest frame goes next tick
+  const key = rgb.join(',');
+  if (key === lastKey && now - lastAt < HEARTBEAT_MS) return; // skip redundant frames
+  const frame = buildFrame(tpl, rgb);
+  busy = true;
+  let p;
+  try {
+    p = ch.properties.writeWithoutResponse && ch.writeValueWithoutResponse
+      ? ch.writeValueWithoutResponse(frame) : ch.writeValue(frame);
+  } catch (e) { busy = false; logLine('!!', 'write: ' + e, true); return; }
+  logLine('TX', toHex(frame));
+  Promise.resolve(p)
+    .then(() => { lastKey = key; lastAt = now; })
+    .catch(e => { lastKey = ''; logLine('!!', 'write: ' + e, true); })
+    .finally(() => { busy = false; });
+}
+
+// ---------- render loop ----------
+let phase = 0, smoothB = S.brightness, lastT = performance.now();
+function tick() {
+  const now = performance.now();
+  const dt = Math.min(now - lastT, 500);
+  lastT = now;
+  phase = advancePhase(phase, dt, S.mode, S.speed);
+  smoothB += (S.brightness - smoothB) * (1 - Math.exp(-dt / 120));  // ~120 ms ease so brightness never jumps
+  if (Math.abs(S.brightness - smoothB) < 0.05) smoothB = S.brightness;
+  const base = colorAt({ mode: S.mode, color: curRgb(), palette: palRgb }, phase);
+  const k = brightnessScale(smoothB);
+  const rgb = base.map(v => clamp(Math.round(v * k), 0, 255));
+  $('preview').style.background = rgbToHex(rgb);
+  send(rgb, now);
+}
+setInterval(tick, 1000 / SEND_HZ);
+
+// ---------- UI ----------
+function renderPalette() {
+  const box = $('palette');
+  box.textContent = '';
+  S.palette.forEach((hex, i) => {
+    const b = document.createElement('button');
+    b.className = 'chip';
+    b.style.background = hex;
+    b.textContent = '\u00d7';
+    b.setAttribute('aria-label', 'Remove color ' + (i + 1));
+    b.onclick = () => { S.palette.splice(i, 1); refreshPal(); save(); renderPalette(); };
+    box.appendChild(b);
+  });
+  $('palCount').textContent = S.palette.length + '/' + MAX_PALETTE;
+  $('addColor').disabled = S.palette.length >= MAX_PALETTE;
+  const n = S.palette.length;
+  $('palHint').textContent =
+    S.mode === 'switch' ? (n < 2 ? 'Add at least 2 colors to switch between.' : 'Tap a color to remove it.')
+    : (n === 0 ? 'Empty: the current color will breathe.' : n === 1 ? 'One color: it will breathe.' : 'Tap a color to remove it.');
+}
+function renderMode() {
+  document.querySelectorAll('#modes button').forEach(b => b.classList.toggle('active', b.dataset.mode === S.mode));
+  $('modeHint').textContent = MODE_HINT[S.mode];
+  $('paletteSec').hidden = S.mode === 'solid';
+  $('speedWrap').classList.toggle('off', S.mode === 'solid');
+  renderPalette();
+}
+function renderColor() {
+  $('hue').value = S.h;
+  $('sat').value = S.s;
+  const full = rgbToHex(hsvToRgb(S.h, 1, 1));
+  $('sat').style.setProperty('--trk', 'linear-gradient(to right,#fff,' + full + ')');
+}
+function renderLevels() {
+  $('bri').value = S.brightness; $('bVal').textContent = S.brightness + '%';
+  $('spd').value = S.speed;      $('sVal').textContent = S.speed + '%';
+}
+
+PRESETS.forEach(([name, h, s]) => {
+  const b = document.createElement('button');
+  b.style.background = rgbToHex(hsvToRgb(h, s / 100, 1));
+  b.setAttribute('aria-label', name);
+  b.onclick = () => { S.h = h; S.s = s; save(); renderColor(); };
+  $('presets').appendChild(b);
+});
+
+$('modes').addEventListener('click', e => {
+  const m = e.target.closest('button') && e.target.closest('button').dataset.mode;
+  if (!m) return;
+  S.mode = m; phase = 0; save(); renderMode();
+});
+$('hue').addEventListener('input', e => { S.h = +e.target.value; save(); renderColor(); });
+$('sat').addEventListener('input', e => { S.s = +e.target.value; save(); renderColor(); });
+$('bri').addEventListener('input', e => { S.brightness = +e.target.value; save(); renderLevels(); });
+$('spd').addEventListener('input', e => { S.speed = +e.target.value; save(); renderLevels(); });
+$('addColor').addEventListener('click', () => {
+  if (S.palette.length >= MAX_PALETTE) return;
+  S.palette.push(rgbToHex(curRgb()));
+  refreshPal(); save(); renderPalette();
+});
+$('connectBtn').addEventListener('click', () => {
+  if (ch || (device && device.gatt && device.gatt.connected)) disconnect(); else connect();
+});
+
+$('logToggle').addEventListener('change', e => {
+  logOn = e.target.checked;
+  $('logPanel').hidden = !logOn;
+  if (logOn) { logLine('··', 'log on'); }
+});
+$('logClear').addEventListener('click', () => { logBuf = []; $('logOut').textContent = ''; });
+$('logCopy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(logBuf.join('\n')); $('logCopy').textContent = 'Copied'; }
+  catch (e) { $('logCopy').textContent = 'Copy failed'; }
+  setTimeout(() => { $('logCopy').textContent = 'Copy'; }, 1200);
+});
+$('tpl').value = S.template;
+$('tpl').addEventListener('change', e => {
+  try {
+    tpl = parseTemplate(e.target.value);
+    S.template = e.target.value.trim().toUpperCase();
+    e.target.value = S.template;
+    e.target.classList.remove('bad');
+    lastKey = ''; save();
+    logLine('··', 'template: ' + S.template);
+  } catch (err) {
+    e.target.classList.add('bad');
+    logLine('!!', err.message);
+  }
+});
+
+// ---------- support check ----------
+(function checkSupport() {
+  const ios = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  let text = '';
+  if (!window.isSecureContext) text = 'This page must be served over HTTPS (or localhost) for Web Bluetooth to work.';
+  else if (!('bluetooth' in navigator)) {
+    text = ios
+      ? 'iPhone/iPad: Safari and Chrome can\u2019t do Web Bluetooth. Open this same page in the Bluefy browser (free on the App Store).'
+      : 'This browser has no Web Bluetooth. On Android use Chrome. Firefox and Safari don\u2019t support it.';
+  }
+  if (text) { $('banner').hidden = false; $('banner').textContent = text; }
+  setStatus('off', 'Disconnected');
+})();
+
+renderMode(); renderColor(); renderLevels();
+})();
+</script>
+</body>
+</html>
