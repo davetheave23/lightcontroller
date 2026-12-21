@@ -33,8 +33,8 @@
   .big{width:100%;font-size:19px;font-weight:600}
   .primary{background:var(--accent);border-color:var(--accent)}
   .primary.danger{background:#3a1f26;border-color:var(--bad)}
-  .seg{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-  .seg button{min-height:60px;font-size:18px;font-weight:600}
+  .seg{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+  .seg button{min-height:60px;font-size:16px;font-weight:600;padding:0 4px}
   .seg button.active{background:var(--accent);border-color:var(--accent)}
   .preview{height:64px;border-radius:14px;border:1px solid var(--line);background:#000;
            display:flex;align-items:flex-end;justify-content:flex-end;padding:6px 10px;
@@ -63,6 +63,13 @@
   input[type=text]{width:100%;min-height:48px;border-radius:12px;border:1px solid var(--line);
       background:#080a0f;color:var(--text);padding:0 12px;font:15px ui-monospace,Menlo,Consolas,monospace}
   input[type=text].bad{border-color:var(--bad)}
+  #sens{--trk:linear-gradient(to right,#334,var(--accent))}
+  #gate{--trk:linear-gradient(to right,#334,var(--warn))}
+  .meter{position:relative;height:14px;border-radius:7px;background:#080a0f;border:1px solid var(--line);margin:12px 0 4px;overflow:hidden}
+  .meter i{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--ok)}
+  .meter b{position:absolute;top:0;bottom:0;width:3px;left:0;background:var(--warn)}
+  .mstat.error{color:var(--warn)} .mstat.live{color:var(--ok)}
+  #musicSec h2.gap{margin-top:12px}
   [hidden]{display:none!important}
 </style>
 </head>
@@ -91,8 +98,20 @@
       <button data-mode="solid">Solid</button>
       <button data-mode="fade">Fade</button>
       <button data-mode="switch">Switch</button>
+      <button data-mode="music">Music</button>
     </div>
     <p id="modeHint" class="note"></p>
+  </section>
+
+  <section id="musicSec" hidden>
+    <h2>Music</h2>
+    <p id="musicStatus" class="note mstat" style="margin:0"></p>
+    <div class="meter" aria-hidden="true"><i id="meterFill"></i><b id="meterGate"></b></div>
+    <p class="note" style="margin:0 0 6px">Bar = bass level from the mic. Set the gate just above the bar's resting level.</p>
+    <h2 class="gap">Sensitivity <span id="sensVal"></span></h2>
+    <input id="sens" type="range" min="0" max="100" step="1" aria-label="Sensitivity">
+    <h2 class="gap">Noise gate <span id="gateVal"></span></h2>
+    <input id="gate" type="range" min="0" max="100" step="1" aria-label="Noise gate">
   </section>
 
   <section>
@@ -177,11 +196,11 @@ function stepMs(mode, speed) {
   return slow * Math.pow(fast / slow, clamp(speed, 0, 100) / 100);
 }
 function advancePhase(phase, dtMs, mode, speed) {
-  if (mode === 'solid') return 0;
+  if (mode === 'solid' || mode === 'music') return 0;
   return (phase + dtMs / stepMs(mode, speed)) % 1e6;
 }
 function colorAt(s, phase) {
-  if (s.mode === 'solid') return s.color;
+  if (s.mode === 'solid' || s.mode === 'music') return s.color;
   const pal = s.palette.length ? s.palette : [s.color];
   if (s.mode === 'switch') {
     return pal[Math.floor(phase) % pal.length];
@@ -214,13 +233,38 @@ function buildFrame(tpl, rgb) {
   return Uint8Array.from(tpl.map(t => t === 'R' ? rgb[0] : t === 'G' ? rgb[1] : t === 'B' ? rgb[2] : t));
 }
 const toHex = u8 => Array.from(u8, b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ');
+// ---- Music: bass energy -> smooth envelope -> brightness multiplier ----
+const BASS_HZ = [40, 200];
+const ATTACK_MS = 55;      // fast rise
+const DECAY_MS = 380;      // slow fall (this is what keeps it from strobing)
+const MUSIC_FLOOR = 0.06;  // never fully dark while listening
+
+function bassLevel(bytes, sampleRate, fftSize) {   // bytes = analyser.getByteFrequencyData output
+  const hz = sampleRate / fftSize;
+  const lo = Math.max(1, Math.round(BASS_HZ[0] / hz));
+  const hi = Math.max(lo, Math.min(bytes.length - 1, Math.round(BASS_HZ[1] / hz)));
+  let sum = 0;
+  for (let i = lo; i <= hi; i++) sum += bytes[i];
+  return sum / ((hi - lo + 1) * 255);
+}
+function sensGain(sens) { return 0.5 * Math.pow(8, clamp(sens, 0, 100) / 100); }   // 0.5x .. 4x
+function gateLevel(g) { return clamp(g, 0, 100) / 100 * 0.8; }                     // 0 .. 0.8 of full scale
+function shapeLevel(raw, sens, gate) {
+  const g = gateLevel(gate);
+  return clamp(((raw - g) / (1 - g)) * sensGain(sens), 0, 1);
+}
+function followEnv(env, target, dtMs) {
+  const tau = target > env ? ATTACK_MS : DECAY_MS;
+  return env + (target - env) * (1 - Math.exp(-dtMs / tau));
+}
+function musicMul(env) { return MUSIC_FLOOR + (1 - MUSIC_FLOOR) * clamp(env, 0, 1); }
 // ==== ENGINE END ====
 
 if (typeof document === 'undefined') { return; }
 
 // ---------- state ----------
 const DEFAULTS = {
-  mode: 'solid', h: 0, s: 100, brightness: 100, speed: 50,
+  mode: 'solid', h: 0, s: 100, brightness: 100, speed: 50, sens: 50, gate: 25,
   palette: ['#ff0000', '#00ff00', '#0000ff'],
   template: '7E 00 05 03 RR GG BB 10 EF'
 };
@@ -231,7 +275,8 @@ const PRESETS = [
 const MODE_HINT = {
   solid: 'One static color.',
   fade: 'Smooth crossfade through your colors. With one color it breathes.',
-  switch: 'Hard jumps between your colors. No fading.'
+  switch: 'Hard jumps between your colors. No fading.',
+  music: 'Bass from the mic swells your selected color. Smooth rise and slow fall, no strobing.'
 };
 const SERVICE = '0000fff0-0000-1000-8000-00805f9b34fb';
 const CHAR = '0000fff3-0000-1000-8000-00805f9b34fb';
@@ -242,7 +287,10 @@ try {
   const saved = JSON.parse(localStorage.getItem('carlight') || '{}');
   S = { ...DEFAULTS, ...saved };
   if (!Array.isArray(S.palette)) S.palette = DEFAULTS.palette.slice();
-  if (!['solid', 'fade', 'switch'].includes(S.mode)) S.mode = 'solid';
+  if (!['solid', 'fade', 'switch', 'music'].includes(S.mode)) S.mode = 'solid';
+  if (S.mode === 'music') S.mode = 'solid';   // the mic needs a tap to start, so never auto-resume Music
+  S.sens = Number.isFinite(+S.sens) ? clamp(+S.sens, 0, 100) : 50;
+  S.gate = Number.isFinite(+S.gate) ? clamp(+S.gate, 0, 100) : 25;
 } catch (e) {}
 const save = () => { try { localStorage.setItem('carlight', JSON.stringify(S)); } catch (e) {} };
 
@@ -312,6 +360,7 @@ function dropWake() { try { if (wake) wake.release(); } catch (e) {} wake = null
 document.addEventListener('visibilitychange', () => {
   lastT = performance.now();
   if (!document.hidden && ch) takeWake();
+  if (!document.hidden && actx && actx.state === 'suspended') { try { actx.resume().catch(() => {}); } catch (e) {} }
 });
 
 async function openGatt(dev) {
@@ -358,10 +407,12 @@ async function onDisconnected() {
   }
   reconnecting = false;
   setStatus('off', 'Disconnected');
+  stopMusic();
   if (!userDisc) showMsg('Connection lost. Force-close LotusLanternX or power-cycle the lights.');
 }
 
 function disconnect() {
+  stopMusic();
   userDisc = true;
   reconnecting = false;
   ch = null;
@@ -390,6 +441,98 @@ function send(rgb, now) {
     .finally(() => { busy = false; });
 }
 
+// ---------- music (mic -> bass envelope) ----------
+let actx = null, analyser = null, msrc = null, mstream = null, fbuf = null;
+let musicRaf = 0, musicT = 0, musicSeq = 0, micState = 'off', menv = 0;
+
+function setMic(state, msg) {
+  micState = state;
+  const el = $('musicStatus');
+  el.textContent = msg || '';
+  el.className = 'note mstat ' + state;
+}
+function stopMusic() {
+  musicSeq++;                                   // invalidates any start still waiting on the permission prompt
+  if (musicRaf) cancelAnimationFrame(musicRaf);
+  musicRaf = 0;
+  try { if (mstream) mstream.getTracks().forEach(t => { t.onended = null; t.stop(); }); } catch (e) {}
+  try { if (msrc) msrc.disconnect(); } catch (e) {}
+  try { if (actx && actx.state !== 'closed') { const p = actx.close(); if (p && p.catch) p.catch(() => {}); } } catch (e) {}
+  actx = analyser = msrc = mstream = fbuf = null;
+  menv = 0;
+  $('meterFill').style.width = '0%';
+  setMic('off', S.mode === 'music' ? 'Microphone off. Tap Music to start it.' : '');
+}
+function failMic(msg) {
+  stopMusic();
+  setMic('error', msg + ' Showing a steady color instead. Tap Music to retry.');
+}
+function micError(e) {
+  const n = e && e.name;
+  if (n === 'NotAllowedError' || n === 'SecurityError') return 'Microphone access was blocked (permission denied, or Bluefy does not allow it).';
+  if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'No microphone found.';
+  if (n === 'NotReadableError') return 'The microphone is in use by another app.';
+  return 'Could not start the microphone' + (n ? ' (' + n + ')' : '') + '.';
+}
+function musicLoop(t) {
+  if (!analyser) return;
+  musicRaf = requestAnimationFrame(musicLoop);
+  const dt = Math.min(Math.max(t - musicT, 0), 100);
+  musicT = t;
+  analyser.getByteFrequencyData(fbuf);
+  const raw = bassLevel(fbuf, actx.sampleRate, analyser.fftSize);
+  menv = followEnv(menv, shapeLevel(raw, S.sens, S.gate), dt);
+  $('meterFill').style.width = (raw * 100).toFixed(1) + '%';
+}
+async function startMusic() {
+  stopMusic();
+  const seq = musicSeq;
+  setMic('starting', 'Starting microphone\u2026');
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    return failMic('This browser has no microphone access.');
+  }
+  let ctx;
+  try { ctx = new AC(); } catch (e) { return failMic('Audio is not available.'); }   // created inside the tap so iOS allows it
+  actx = ctx;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    });
+  } catch (e) {
+    logLine('!!', 'mic: ' + e, true);
+    if (seq === musicSeq) failMic(micError(e));
+    return;
+  }
+  if (seq !== musicSeq) { stream.getTracks().forEach(t => t.stop()); return; }   // user switched away while the prompt was open
+  try {
+    try { await ctx.resume(); } catch (e) {}
+    if (seq !== musicSeq) { stream.getTracks().forEach(t => t.stop()); return; }
+    mstream = stream;
+    stream.getAudioTracks().forEach(t => {
+      t.onended = () => { if (seq === musicSeq) failMic('The microphone stopped.'); };
+    });
+    msrc = ctx.createMediaStreamSource(stream);
+    analyser = ctx.createAnalyser();
+    analyser.fftSize = 2048;
+    analyser.smoothingTimeConstant = 0.35;
+    analyser.minDecibels = -90;
+    analyser.maxDecibels = -25;
+    fbuf = new Uint8Array(analyser.frequencyBinCount);
+    msrc.connect(analyser);                      // deliberately not connected to the speakers (no feedback)
+    menv = 0;
+    musicT = performance.now();
+    setMic('live', 'Listening. Bass drives the lights.');
+    musicRaf = requestAnimationFrame(musicLoop);
+  } catch (e) {
+    logLine('!!', 'audio: ' + e, true);
+    if (seq === musicSeq) failMic('Audio setup failed.');
+    else stream.getTracks().forEach(t => t.stop());
+  }
+}
+window.addEventListener('pagehide', () => stopMusic());
+
 // ---------- render loop ----------
 let phase = 0, smoothB = S.brightness, lastT = performance.now();
 function tick() {
@@ -401,7 +544,8 @@ function tick() {
   smoothB += (S.brightness - smoothB) * (1 - Math.exp(-dt / 120));
   if (Math.abs(S.brightness - smoothB) < 0.05) smoothB = S.brightness;
   const base = colorAt({ mode: S.mode, color: curRgb(), palette: palRgb }, phase);
-  const k = brightnessScale(smoothB);
+  const mm = (S.mode === 'music' && micState === 'live') ? musicMul(menv) : 1;   // steady color if the mic isn't live
+  const k = brightnessScale(smoothB) * mm;
   const rgb = base.map(v => clamp(Math.round(v * k), 0, 255));
   $('preview').style.background = rgbToHex(rgb);
   send(rgb, now);
@@ -436,8 +580,9 @@ function renderPalette() {
 function renderMode() {
   document.querySelectorAll('#modes button').forEach(b => b.classList.toggle('active', b.dataset.mode === S.mode));
   $('modeHint').textContent = MODE_HINT[S.mode];
-  $('paletteSec').hidden = S.mode === 'solid';
-  $('speedWrap').classList.toggle('off', S.mode === 'solid');
+  $('paletteSec').hidden = S.mode === 'solid' || S.mode === 'music';
+  $('speedWrap').classList.toggle('off', S.mode === 'solid' || S.mode === 'music');
+  $('musicSec').hidden = S.mode !== 'music';
   renderPalette();
 }
 function renderColor() {
@@ -449,6 +594,9 @@ function renderColor() {
 function renderLevels() {
   $('bri').value = S.brightness; $('bVal').textContent = S.brightness + '%';
   $('spd').value = S.speed;      $('sVal').textContent = S.speed + '%';
+  $('sens').value = S.sens;      $('sensVal').textContent = S.sens + '%';
+  $('gate').value = S.gate;      $('gateVal').textContent = S.gate + '%';
+  $('meterGate').style.left = (gateLevel(S.gate) * 100) + '%';
 }
 
 PRESETS.forEach(([name, h, s]) => {
@@ -463,12 +611,17 @@ $('modes').addEventListener('click', e => {
   const btn = e.target.closest('button');
   const m = btn && btn.dataset.mode;
   if (!m) return;
+  const was = S.mode;
+  if (was === 'music' && m !== 'music') stopMusic();
   S.mode = m; phase = 0; lastKey = ''; save(); renderMode();
+  if (m === 'music' && (was !== 'music' || (micState !== 'live' && micState !== 'starting'))) startMusic();   // inside the tap, for iOS
 });
 $('hue').addEventListener('input', e => { S.h = +e.target.value; lastKey = ''; save(); renderColor(); });
 $('sat').addEventListener('input', e => { S.s = +e.target.value; lastKey = ''; save(); renderColor(); });
 $('bri').addEventListener('input', e => { S.brightness = +e.target.value; save(); renderLevels(); });
 $('spd').addEventListener('input', e => { S.speed = +e.target.value; save(); renderLevels(); });
+$('sens').addEventListener('input', e => { S.sens = +e.target.value; save(); renderLevels(); });
+$('gate').addEventListener('input', e => { S.gate = +e.target.value; save(); renderLevels(); });
 $('addColor').addEventListener('click', () => {
   if (S.palette.length >= MAX_PALETTE) return;
   S.palette.push(rgbToHex(curRgb()));
