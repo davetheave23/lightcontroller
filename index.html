@@ -112,6 +112,7 @@
     <input id="sens" type="range" min="0" max="100" step="1" aria-label="Sensitivity">
     <h2 class="gap">Noise gate <span id="gateVal"></span></h2>
     <input id="gate" type="range" min="0" max="100" step="1" aria-label="Noise gate">
+    <label class="toggle" style="margin-top:8px"><input type="checkbox" id="shift"> Shift colors with the music</label>
   </section>
 
   <section>
@@ -159,7 +160,7 @@
 'use strict';
 
 // ==== ENGINE START (pure logic, no DOM / BLE) ====
-const SEND_HZ = 15;
+const SEND_HZ = 20;
 const HEARTBEAT_MS = 3000;
 const FADE_MS   = [8000, 600];
 const SWITCH_MS = [4000, 200];
@@ -233,38 +234,46 @@ function buildFrame(tpl, rgb) {
   return Uint8Array.from(tpl.map(t => t === 'R' ? rgb[0] : t === 'G' ? rgb[1] : t === 'B' ? rgb[2] : t));
 }
 const toHex = u8 => Array.from(u8, b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ');
-// ---- Music: bass energy -> smooth envelope -> brightness multiplier ----
+// ---- Music: bass energy -> punchy envelope -> brightness multiplier ----
 const BASS_HZ = [40, 200];
-const ATTACK_MS = 55;      // fast rise
-const DECAY_MS = 380;      // slow fall (this is what keeps it from strobing)
-const MUSIC_FLOOR = 0.06;  // never fully dark while listening
+const ATTACK_MS = 6;       // near-instant: kicks snap up
+const DECAY_MS = 190;      // quick drop so the light falls between beats
+const MUSIC_FLOOR = 0.03;  // almost dark between hits, never fully off while listening
+const CONTRAST = 1.5;      // applied after normalizing to 0-1: quiet stays dim, hits blast
+const PUNCH = 1.2;         // extra kick on a sudden rise (onset)
 
 function bassLevel(bytes, sampleRate, fftSize) {   // bytes = analyser.getByteFrequencyData output
   const hz = sampleRate / fftSize;
   const lo = Math.max(1, Math.round(BASS_HZ[0] / hz));
   const hi = Math.max(lo, Math.min(bytes.length - 1, Math.round(BASS_HZ[1] / hz)));
-  let sum = 0;
-  for (let i = lo; i <= hi; i++) sum += bytes[i];
-  return sum / ((hi - lo + 1) * 255);
+  let sum = 0, peak = 0;
+  for (let i = lo; i <= hi; i++) { sum += bytes[i]; if (bytes[i] > peak) peak = bytes[i]; }
+  const mean = sum / (hi - lo + 1);
+  return (0.4 * mean + 0.6 * peak) / 255;            // peak-weighted so a kick in a few bins isn't diluted
 }
-function sensGain(sens) { return 0.5 * Math.pow(8, clamp(sens, 0, 100) / 100); }   // 0.5x .. 4x
-function gateLevel(g) { return clamp(g, 0, 100) / 100 * 0.8; }                     // 0 .. 0.8 of full scale
+function sensGain(sens) { return Math.pow(12, clamp(sens, 0, 100) / 100); }          // 1x .. 12x
+function gateLevel(g) { return clamp(g, 0, 100) / 100 * 0.8; }                       // 0 .. 0.8 of full scale
 function shapeLevel(raw, sens, gate) {
   const g = gateLevel(gate);
-  return clamp(((raw - g) / (1 - g)) * sensGain(sens), 0, 1);
+  const x = clamp(((raw - g) / (1 - g)) * sensGain(sens), 0, 1);   // gate is the floor, then boost, then clamp to 0-1
+  return Math.pow(x, CONTRAST);
 }
+function punch(level, prev) { return clamp(level + PUNCH * Math.max(0, level - prev), 0, 1); }
 function followEnv(env, target, dtMs) {
   const tau = target > env ? ATTACK_MS : DECAY_MS;
   return env + (target - env) * (1 - Math.exp(-dtMs / tau));
 }
 function musicMul(env) { return MUSIC_FLOOR + (1 - MUSIC_FLOOR) * clamp(env, 0, 1); }
+function driftHue(off, dtMs, env) {                  // degrees; drifts faster when it's loud
+  return (off + (dtMs / 1000) * (8 + 110 * clamp(env, 0, 1))) % 360;
+}
 // ==== ENGINE END ====
 
 if (typeof document === 'undefined') { return; }
 
 // ---------- state ----------
 const DEFAULTS = {
-  mode: 'solid', h: 0, s: 100, brightness: 100, speed: 50, sens: 50, gate: 25,
+  mode: 'solid', h: 0, s: 100, brightness: 100, speed: 50, sens: 60, gate: 30, shift: true, musicV: 2,
   palette: ['#ff0000', '#00ff00', '#0000ff'],
   template: '7E 00 05 03 RR GG BB 10 EF'
 };
@@ -276,7 +285,7 @@ const MODE_HINT = {
   solid: 'One static color.',
   fade: 'Smooth crossfade through your colors. With one color it breathes.',
   switch: 'Hard jumps between your colors. No fading.',
-  music: 'Bass from the mic swells your selected color. Smooth rise and slow fall, no strobing.'
+  music: 'Bass hits snap the lights up and they drop back between beats. Colors drift with the music.'
 };
 const SERVICE = '0000fff0-0000-1000-8000-00805f9b34fb';
 const CHAR = '0000fff3-0000-1000-8000-00805f9b34fb';
@@ -290,7 +299,9 @@ try {
   if (!['solid', 'fade', 'switch', 'music'].includes(S.mode)) S.mode = 'solid';
   if (S.mode === 'music') S.mode = 'solid';   // the mic needs a tap to start, so never auto-resume Music
   S.sens = Number.isFinite(+S.sens) ? clamp(+S.sens, 0, 100) : 50;
-  S.gate = Number.isFinite(+S.gate) ? clamp(+S.gate, 0, 100) : 25;
+  S.gate = Number.isFinite(+S.gate) ? clamp(+S.gate, 0, 100) : 30;
+  if (saved.musicV !== 2) { S.sens = DEFAULTS.sens; S.gate = DEFAULTS.gate; S.musicV = 2; }   // new curve, so reset old sliders once
+  S.shift = S.shift !== false;
 } catch (e) {}
 const save = () => { try { localStorage.setItem('carlight', JSON.stringify(S)); } catch (e) {} };
 
@@ -443,7 +454,7 @@ function send(rgb, now) {
 
 // ---------- music (mic -> bass envelope) ----------
 let actx = null, analyser = null, msrc = null, mstream = null, fbuf = null;
-let musicRaf = 0, musicT = 0, musicSeq = 0, micState = 'off', menv = 0;
+let musicRaf = 0, musicT = 0, musicSeq = 0, micState = 'off', menv = 0, mpeak = 0, prevLv = 0, hueOff = 0;
 
 function setMic(state, msg) {
   micState = state;
@@ -459,7 +470,7 @@ function stopMusic() {
   try { if (msrc) msrc.disconnect(); } catch (e) {}
   try { if (actx && actx.state !== 'closed') { const p = actx.close(); if (p && p.catch) p.catch(() => {}); } } catch (e) {}
   actx = analyser = msrc = mstream = fbuf = null;
-  menv = 0;
+  menv = 0; mpeak = 0; prevLv = 0;
   $('meterFill').style.width = '0%';
   setMic('off', S.mode === 'music' ? 'Microphone off. Tap Music to start it.' : '');
 }
@@ -481,7 +492,11 @@ function musicLoop(t) {
   musicT = t;
   analyser.getByteFrequencyData(fbuf);
   const raw = bassLevel(fbuf, actx.sampleRate, analyser.fftSize);
-  menv = followEnv(menv, shapeLevel(raw, S.sens, S.gate), dt);
+  const lv = shapeLevel(raw, S.sens, S.gate);
+  menv = followEnv(menv, punch(lv, prevLv), dt);
+  prevLv = lv;
+  if (menv > mpeak) mpeak = menv;                // remembers hits that happen between two BLE sends
+  if (S.shift) hueOff = driftHue(hueOff, dt, menv);
   $('meterFill').style.width = (raw * 100).toFixed(1) + '%';
 }
 async function startMusic() {
@@ -515,13 +530,13 @@ async function startMusic() {
     });
     msrc = ctx.createMediaStreamSource(stream);
     analyser = ctx.createAnalyser();
-    analyser.fftSize = 2048;
-    analyser.smoothingTimeConstant = 0.35;
+    analyser.fftSize = 1024;                     // ~21 ms window: lower latency
+    analyser.smoothingTimeConstant = 0.05;
     analyser.minDecibels = -90;
     analyser.maxDecibels = -25;
     fbuf = new Uint8Array(analyser.frequencyBinCount);
     msrc.connect(analyser);                      // deliberately not connected to the speakers (no feedback)
-    menv = 0;
+    menv = 0; mpeak = 0; prevLv = 0;
     musicT = performance.now();
     setMic('live', 'Listening. Bass drives the lights.');
     musicRaf = requestAnimationFrame(musicLoop);
@@ -531,6 +546,7 @@ async function startMusic() {
     else stream.getTracks().forEach(t => t.stop());
   }
 }
+function musicColor() { return S.shift ? hsvToRgb(S.h + hueOff, S.s / 100, 1) : curRgb(); }
 window.addEventListener('pagehide', () => stopMusic());
 
 // ---------- render loop ----------
@@ -541,11 +557,16 @@ function tick() {
   lastT = now;
   if (document.hidden) return;
   phase = advancePhase(phase, dt, S.mode, S.speed);
-  smoothB += (S.brightness - smoothB) * (1 - Math.exp(-dt / 120));
-  if (Math.abs(S.brightness - smoothB) < 0.05) smoothB = S.brightness;
-  const base = colorAt({ mode: S.mode, color: curRgb(), palette: palRgb }, phase);
-  const mm = (S.mode === 'music' && micState === 'live') ? musicMul(menv) : 1;   // steady color if the mic isn't live
-  const k = brightnessScale(smoothB) * mm;
+  if (S.mode === 'music') smoothB = S.brightness;        // no easing in Music: jump straight to the envelope
+  else {
+    smoothB += (S.brightness - smoothB) * (1 - Math.exp(-dt / 120));
+    if (Math.abs(S.brightness - smoothB) < 0.05) smoothB = S.brightness;
+  }
+  const base = colorAt({ mode: S.mode, color: S.mode === 'music' ? musicColor() : curRgb(), palette: palRgb }, phase);
+  const live = S.mode === 'music' && micState === 'live';        // otherwise a steady color
+  const lvl = Math.max(menv, mpeak); mpeak = 0;                 // peak since the last send, so quick hits aren't missed
+  const k = live ? (S.brightness / 100) * musicMul(lvl)         // linear: no 1.8 gamma on top of the music envelope
+                 : brightnessScale(smoothB);
   const rgb = base.map(v => clamp(Math.round(v * k), 0, 255));
   $('preview').style.background = rgbToHex(rgb);
   send(rgb, now);
@@ -622,6 +643,8 @@ $('bri').addEventListener('input', e => { S.brightness = +e.target.value; save()
 $('spd').addEventListener('input', e => { S.speed = +e.target.value; save(); renderLevels(); });
 $('sens').addEventListener('input', e => { S.sens = +e.target.value; save(); renderLevels(); });
 $('gate').addEventListener('input', e => { S.gate = +e.target.value; save(); renderLevels(); });
+$('shift').checked = S.shift;
+$('shift').addEventListener('change', e => { S.shift = e.target.checked; save(); });
 $('addColor').addEventListener('click', () => {
   if (S.palette.length >= MAX_PALETTE) return;
   S.palette.push(rgbToHex(curRgb()));
